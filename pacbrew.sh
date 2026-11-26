@@ -1,210 +1,207 @@
 #!/bin/bash
 
-set -e
+set -euo pipefail
 
-PACBREW_SSH_HOST="mydedibox.fr"
-PACBREW_SSH_PATH="/home/pacman/pacbrew/packages/"
+PACBREW_SSH_HOST="${PACBREW_SSH_HOST:-mydedibox.fr}"
+PACBREW_SSH_PATH="${PACBREW_SSH_PATH:-/home/pacman/pacbrew/packages/}"
+PACBREW_SSH_USER="${PACBREW_SSH_USER:-}"
+PACBREW_PACKAGES="${PACBREW_PACKAGES:-}"
+PACBREW_BUILD_ALL=false
+PACBREW_UPLOAD=false
 
 COL_GREEN='\033[0;32m'
+COL_RED='\033[0;31m'
 COL_NONE='\033[0m'
 
-function check_pacman {
-  if ! command -v pacman &> /dev/null
-  then
-    echo -e "${COL_GREEN}check_pacman:${COL_NONE} pacman not found, exiting..."
-    exit 1
-  fi
-  echo -e "${COL_GREEN}check_pacman:${COL_NONE} synching repositories..."
-  sudo -E pacman -Syy #&> /dev/null
-  echo -e "${COL_GREEN}check_pacman:${COL_NONE} ok"
+# always run from the script directory (pacbrew-packages.cfg and package paths are relative to it)
+cd "$(dirname "$(readlink -f "$0")")"
+
+function log() {
+  echo -e "${COL_GREEN}pacbrew:${COL_NONE} $*"
 }
 
-# get_pkg_info PKGBUILD ARCH
+function die() {
+  echo -e "${COL_RED}pacbrew:${COL_NONE} $*" >&2
+  exit 1
+}
+
+# hl TEXT: highlight text in log messages
+function hl() {
+  echo -n "${COL_GREEN}$1${COL_NONE}"
+}
+
+function usage() {
+  cat << EOF
+usage: $0 [-f] [-p PATTERN] [-u SSH_USER] [-h SSH_HOST]
+  -f          force rebuild of all packages
+  -p PATTERN  only build packages whose cfg line contains PATTERN
+  -u USER     upload packages to pacbrew repo with specified ssh user
+  -h HOST     upload packages to pacbrew repo with specified ssh host (default: $PACBREW_SSH_HOST)
+  --help      show this help
+EOF
+}
+
+function check_pacman() {
+  command -v pacman &> /dev/null || die "pacman not found, exiting..."
+  log "synching repositories..."
+  sudo -E pacman -Sy
+}
+
+# get_pkg_info PKGDIR ARCH
 function get_pkg_info() {
-  pushd $(dirname "$1") &> /dev/null || exit 1
-  local pkginfo=`CARCH=$2 makepkg --printsrcinfo` &> /dev/null || exit 1
-  popd &> /dev/null || exit 1
-  echo "$pkginfo"
+  (cd "$1" && CARCH="$2" makepkg --printsrcinfo) || die "makepkg --printsrcinfo failed for $1 ($2)"
 }
 
 # get_pkg_var PKGINFO VAR
 function get_pkg_var() {
-  echo `echo "$1" | grep "$2 =" | cut -d= -f2 | xargs`
+  echo "$1" | awk -v key="$2" '$1 == key && $2 == "=" { sub(/^[^=]*= */, ""); printf "%s%s", sep, $0; sep = " " }'
 }
 
-# get_pkg_name PKGINFO
-function get_pkg_name() {
-  echo `get_pkg_var "$1" "pkgname"`
+# get_pkg_verrel PKGINFO: [epoch:]pkgver-pkgrel, as displayed by "pacman -Sl"
+function get_pkg_verrel() {
+  local epoch ver rel
+  epoch=$(get_pkg_var "$1" "epoch")
+  ver=$(get_pkg_var "$1" "pkgver")
+  rel=$(get_pkg_var "$1" "pkgrel")
+  echo "${epoch:+$epoch:}$ver-$rel"
 }
 
-# get_pkg_ver PKGINFO
-function get_pkg_ver() {
-  echo `get_pkg_var "$1" "pkgver"`
+# get_pkg_files PKGDIR ARCH: list package files produced by makepkg
+function get_pkg_files() {
+  (cd "$1" && CARCH="$2" makepkg --packagelist) || die "makepkg --packagelist failed for $1 ($2)"
 }
 
-# get_pkg_rel PKGINFO
-function get_pkg_rel() {
-  echo `get_pkg_var "$1" "pkgrel"`
+# build_package PKGDIR ARCH
+function build_package() {
+  (cd "$1" && rm -f ./*.pkg.tar.* && CARCH="$2" makepkg -C -f --clean) || die "build failed for $1 ($2)"
 }
 
-# get_pkg_arch PKGINFO
-function get_pkg_arch() {
-  echo `get_pkg_var "$1" "arch"`
+# upload_repo_db REPODIR
+function upload_repo_db() {
+  local files=()
+  local f
+  for f in "$1"/pacbrew.{db,files}{,.tar.gz}; do
+    [ -e "$f" ] && files+=("$f")
+  done
+  scp "${files[@]}" "$PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH"
 }
 
-# get_pkg_deps PKGINFO
-function get_pkg_deps() {
-  echo `get_pkg_var "$1" "depends"`
-}
-
-# get_pkg_groups PKGINFO
-function get_pkg_groups() {
-  echo `get_pkg_var "$1" "groups"`
-}
-
-# is_android_portlibs_pkg LINE
-function is_android_portlibs_pkg() {
-  if [[ "$1" == *"android-portlibs"* ]]; then
-    # 0 = true
-    return 0
-  else
-    # 1 = false
-    return 1
-  fi
-}
-
-function install_local_package {
-  sudo pacman --noconfirm -U $1 || exit 1
-  #&> /dev/null
-}
-
-function install_remote_package {
-  sudo pacman --noconfirm --needed -S $1 || exit 1
-  #&> /dev/null
-}
-
-# clean_package PKGPATH
-function clean_package {
-  pushd "$1" &> /dev/null || exit 1
-  #rm -rf *.pkg.tar.* || exit 1
-  #git clean -fd -x .
-  popd &> /dev/null || exit 1
-}
-
-# build_package PKGPATH ARCH
-function build_package {
-  # build package
-  pushd "$1" &> /dev/null || exit 1
-  rm -rf *.pkg.tar.* &> /dev/null || exit 1
-  CARCH=$2 makepkg -C -f --clean || exit 1
-  popd &> /dev/null || exit 1
-}
-
-function build_packages {
-  remote_packages=`pacman -Sl | grep pacbrew`
+function build_packages() {
+  local remote_packages repo_dir="" line arch archs
+  local pkginfo pkgname local_verrel remote_verrel
+  local pkgfiles=()
 
   # parse args
-  while test $# -gt 0
-  do
+  while [ $# -gt 0 ]; do
     case "$1" in
-      -f) echo -e "${COL_GREEN}build_packages${COL_NONE}: force rebuild all packages"
-          PACBREW_BUILD_ALL=true
+      -f)
+        log "force rebuild all packages"
+        PACBREW_BUILD_ALL=true
         ;;
-      -p) shift && PACBREW_PACKAGES="$1"
-          echo -e "${COL_GREEN}build_packages${COL_NONE}: building packages: $1"
+      -p)
+        [ $# -ge 2 ] || { usage; die "-p requires an argument"; }
+        shift && PACBREW_PACKAGES="$1"
+        log "building packages: $1"
         ;;
-      -u) echo -e "${COL_GREEN}build_packages${COL_NONE}: uploading packages to pacbrew repo with specified user"
-          PACBREW_UPLOAD=true
-          shift && PACBREW_SSH_USER="$1"
+      -u)
+        [ $# -ge 2 ] || { usage; die "-u requires an argument"; }
+        shift && PACBREW_SSH_USER="$1"
+        PACBREW_UPLOAD=true
         ;;
-      -h) echo -e "${COL_GREEN}build_packages${COL_NONE}: uploading packages to pacbrew repo with specified host"
-          PACBREW_UPLOAD=true
-          shift && PACBREW_SSH_HOST="$1"
+      -h)
+        [ $# -ge 2 ] || { usage; die "-h requires an argument"; }
+        shift && PACBREW_SSH_HOST="$1"
+        PACBREW_UPLOAD=true
+        ;;
+      --help)
+        usage
+        exit 0
+        ;;
+      *)
+        usage
+        die "unknown argument: $1"
         ;;
     esac
     shift
   done
 
-  # download repo files from server, if needed
-  if [ $PACBREW_UPLOAD ]; then
-    echo -e "${COL_GREEN}build_packages:${COL_NONE} downloading pacbrew repo..."
-    rm -rf pacbrew-repo && mkdir -p pacbrew-repo
-    scp $PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH/pacbrew.* pacbrew-repo || exit 1
+  if $PACBREW_UPLOAD; then
+    [ -n "$PACBREW_SSH_USER" ] || die "uploading requires a ssh user (-u USER)"
+    log "uploading packages to pacbrew repo ($PACBREW_SSH_USER@$PACBREW_SSH_HOST)"
   fi
 
-  while read line; do
+  check_pacman
+
+  remote_packages=$(pacman -Sl pacbrew 2> /dev/null || true)
+
+  # download repo files from server, if needed
+  if $PACBREW_UPLOAD; then
+    log "downloading pacbrew repo..."
+    repo_dir=$(mktemp -d)
+    # shellcheck disable=SC2064
+    trap "rm -rf '$repo_dir'" EXIT
+    scp "$PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH/pacbrew.*" "$repo_dir"
+  fi
+
+  while IFS= read -r line || [ -n "$line" ]; do
+    # strip CR and surrounding whitespace
+    line="${line//$'\r'/}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+
     # skip empty lines and comments
-    if [ -z "$line" ] || [[ $line == \#* ]] ; then
+    if [ -z "$line" ] || [[ $line == \#* ]]; then
       continue
     fi
 
-    if [[ ${PACBREW_PACKAGES:-} != "" ]] && [[ $line != *$PACBREW_PACKAGES* ]] ; then
-        echo -e "${COL_GREEN}build_packages:${COL_NONE} skipping $line"
-        continue
+    if [ -n "$PACBREW_PACKAGES" ] && [[ $line != *"$PACBREW_PACKAGES"* ]]; then
+      log "skipping $line"
+      continue
     fi
 
-    # set target arch
-    ARCHS="any"
-
-    # android portlibs can be aarch64 or armv7a
-    if is_android_portlibs_pkg $line; then
-      ARCHS="aarch64 armv7a x86_64"
+    # set target arch (android portlibs are built for each android arch)
+    archs="any"
+    if [[ $line == android-portlibs/* ]]; then
+      archs="aarch64 armv7a x86_64"
     fi
 
-    for ARCH in $ARCHS; do
-      # get local package info string
-      PKGINFO=$(get_pkg_info "$line/PKGBUILD" $ARCH)
+    for arch in $archs; do
+      # get local package name and version
+      pkginfo=$(get_pkg_info "$line" "$arch")
+      pkgname=$(get_pkg_var "$pkginfo" "pkgname")
+      local_verrel=$(get_pkg_verrel "$pkginfo")
+      [ -n "$pkgname" ] || die "could not get package name for $line ($arch)"
 
-      # get local package name and version from info string
-      local_pkgname=$(get_pkg_name "$PKGINFO")
-      local_pkgver=$(get_pkg_ver "$PKGINFO")
-      local_pkgrel=$(get_pkg_rel "$PKGINFO")
-      local_pkgdeps=$(get_pkg_deps "$PKGINFO")
-      local_pkggrps=$(get_pkg_groups "$PKGINFO")
-      local_pkgverrel="$local_pkgver-$local_pkgrel"
-      #echo "name: $local_pkgname, version: $local_pkgverrel, groups: $local_pkggrps, depends: $local_pkgdeps"
-      #continue
-
-      # get remote package name and version
-      remote_pkgname=`echo "$remote_packages" | grep "$local_pkgname " | awk '{print $2}'`
-      remote_pkgverrel=`echo "$remote_packages" | grep "$local_pkgname " | awk '{print $3}'`
-      if [ -z "$remote_pkgverrel" ]; then
-        remote_pkgverrel="n/a"
-      fi
+      # get remote package version
+      remote_verrel=$(echo "$remote_packages" | awk -v name="$pkgname" '$2 == name { print $3; exit }')
+      remote_verrel="${remote_verrel:-n/a}"
 
       # only build packages that are not available (version differ)
-      if [ $PACBREW_BUILD_ALL ] || [ "$local_pkgverrel" != "$remote_pkgverrel" ]; then
-        echo -e "${COL_GREEN}build_packages:${COL_NONE} new package: ${COL_GREEN}$local_pkgname${COL_NONE} ($remote_pkgverrel => $local_pkgverrel)"
-        echo -e "${COL_GREEN}build_packages:${COL_NONE} building ${COL_GREEN}$local_pkgname${COL_NONE} ($local_pkgverrel)"
-        build_package "$line" $ARCH
+      if $PACBREW_BUILD_ALL || [ "$local_verrel" != "$remote_verrel" ]; then
+        log "new package: $(hl "$pkgname") ($remote_verrel => $local_verrel)"
+        log "building $(hl "$pkgname") ($local_verrel)"
+        build_package "$line" "$arch"
+        mapfile -t pkgfiles < <(get_pkg_files "$line" "$arch")
+
         # install built package
-        echo -e "${COL_GREEN}build_packages:${COL_NONE} installing ${COL_GREEN}$line/$local_pkgname-$local_pkgverrel.pkg.tar.xz${COL_NONE}"
-        install_local_package $line/*.pkg.tar.xz
-        if [ $PACBREW_UPLOAD ]; then
-          echo -e "${COL_GREEN}build_packages:${COL_NONE} uploading ${COL_GREEN}$local_pkgname${COL_NONE} to pacbrew repo"
-          scp $line/*.pkg.tar.xz $PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH || exit 1
-          repo-add pacbrew-repo/pacbrew.db.tar.gz $line/*.pkg.tar.xz || exit 1
+        log "installing $(hl "${pkgfiles[*]}")"
+        sudo pacman --noconfirm -U "${pkgfiles[@]}"
+
+        if $PACBREW_UPLOAD; then
+          log "uploading $(hl "$pkgname") to pacbrew repo"
+          scp "${pkgfiles[@]}" "$PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH"
+          repo-add "$repo_dir/pacbrew.db.tar.gz" "${pkgfiles[@]}"
+          upload_repo_db "$repo_dir"
         fi
-        # cleanup
-        clean_package "$line"
       else
-        # always install deps for later packges build
-        echo -e "${COL_GREEN}build_packages: $local_pkgname${COL_NONE} is up to date, installing if needed..."
-        install_remote_package "$local_pkgname"
+        # always install deps for later packages build
+        log "$(hl "$pkgname") is up to date, installing if needed..."
+        sudo pacman --noconfirm --needed -S "$pkgname"
       fi
     done
   done < pacbrew-packages.cfg
 
-  # upload updated repo files and cleanup
-  if [ $PACBREW_UPLOAD ]; then
-    echo -e "${COL_GREEN}build_packages:${COL_NONE} updating pacbrew repo with new packages..."
-    scp pacbrew-repo/* $PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH || exit 1
-    rm -rf pacbrew-repo
-  fi
-
-  echo -e "${COL_GREEN}build_packages:${COL_NONE} all done !"
+  log "all done !"
 }
 
-check_pacman
 build_packages "$@"
-
