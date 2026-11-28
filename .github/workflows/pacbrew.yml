@@ -51,5 +51,5 @@ jobs:
       - name: Build pacbrew-packages
         run: |
           chown -R pacbrew:pacbrew "$GITHUB_WORKSPACE"
-          cd "$GITHUB_WORKSPACE" && su -c "./pacbrew.sh -u ${{ secrets.SSH_USER }} -h ${{ secrets.SSH_HOST }}" -g pacbrew pacbrew
+          cd "$GITHUB_WORKSPACE" && su -c "./pacbrew.sh -a -u ${{ secrets.SSH_USER }} -h ${{ secrets.SSH_HOST }}" -g pacbrew pacbrew
 

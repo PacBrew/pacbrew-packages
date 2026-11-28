@@ -6,6 +6,8 @@ PACBREW_SSH_HOST="${PACBREW_SSH_HOST:-mydedibox.fr}"
 PACBREW_SSH_PATH="${PACBREW_SSH_PATH:-/home/pacman/pacbrew/packages/}"
 PACBREW_SSH_USER="${PACBREW_SSH_USER:-}"
 PACBREW_PACKAGES="${PACBREW_PACKAGES:-}"
+# extra makepkg build arguments (e.g. "-d" to skip dependency checks on non arch hosts)
+PACBREW_MAKEPKG_ARGS="${PACBREW_MAKEPKG_ARGS:-}"
 PACBREW_BUILD_ALL=false
 PACBREW_UPLOAD=false
 
@@ -32,12 +34,29 @@ function hl() {
 
 function usage() {
   cat << EOF
-usage: $0 [-f] [-p PATTERN] [-u SSH_USER] [-h SSH_HOST]
-  -f          force rebuild of all packages
-  -p PATTERN  only build packages whose cfg line contains PATTERN
-  -u USER     upload packages to pacbrew repo with specified ssh user
-  -h HOST     upload packages to pacbrew repo with specified ssh host (default: $PACBREW_SSH_HOST)
-  --help      show this help
+usage: $0 (-a | -p PATTERN) [-f] [-u SSH_USER [-h SSH_HOST]]
+
+build (and optionally upload) packages listed in pacbrew-packages.cfg
+whose version differs from the one available in the pacbrew repo.
+
+required (one of):
+  -a              build all packages
+  -p PATTERN      only build packages whose cfg line contains PATTERN
+                  (e.g. "dc-toolchain/", "ps4-portlibs/zlib")
+
+options:
+  -f              force rebuild of selected packages, even if up to date
+  -u SSH_USER     upload built packages to pacbrew repo as SSH_USER
+  -h SSH_HOST     pacbrew repo ssh host (default: $PACBREW_SSH_HOST)
+  --help          show this help
+
+environment:
+  PACBREW_MAKEPKG_ARGS   extra makepkg build arguments (e.g. "-d" on non arch hosts)
+
+examples:
+  $0 -a                             build all outdated packages
+  $0 -p dc-toolchain/ -f            force rebuild of dreamcast toolchain
+  $0 -a -u pacbrew -h example.com   build and upload all outdated packages
 EOF
 }
 
@@ -73,34 +92,57 @@ function get_pkg_files() {
 
 # build_package PKGDIR ARCH
 function build_package() {
-  (cd "$1" && rm -f ./*.pkg.tar.* && CARCH="$2" makepkg -C -f --clean) || die "build failed for $1 ($2)"
+  # shellcheck disable=SC2086
+  (cd "$1" && rm -f ./*.pkg.tar.* && CARCH="$2" makepkg -C -f --clean $PACBREW_MAKEPKG_ARGS) || die "build failed for $1 ($2)"
 }
 
-# upload_repo_db REPODIR
-function upload_repo_db() {
-  local files=()
-  local f
-  for f in "$1"/pacbrew.{db,files}{,.tar.gz}; do
-    [ -e "$f" ] && files+=("$f")
+# upload_files FILE...: upload to a temporary name then rename it, so remote
+# files are replaced atomically (and even if not writable, as long as the repo directory is)
+function upload_files() {
+  local f name
+  for f in "$@"; do
+    name=$(basename "$f")
+    scp "$f" "$PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH/.$name.tmp"
+    ssh -n "$PACBREW_SSH_USER@$PACBREW_SSH_HOST" "mv -f '$PACBREW_SSH_PATH/.$name.tmp' '$PACBREW_SSH_PATH/$name'"
   done
-  scp "${files[@]}" "$PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH"
+}
+
+# upload_repo_db REPODIR: upload repo database archives (pacbrew.db/pacbrew.files symlinks are kept on the server)
+function upload_repo_db() {
+  local f
+  for f in "$1"/pacbrew.{db,files}.tar.gz; do
+    [ -e "$f" ] || continue
+    upload_files "$f"
+    f=$(basename "$f")
+    ssh -n "$PACBREW_SSH_USER@$PACBREW_SSH_HOST" "ln -sfn '$f' '$PACBREW_SSH_PATH/${f%.tar.gz}'"
+  done
 }
 
 function build_packages() {
   local remote_packages repo_dir="" line arch archs
   local pkginfo pkgname local_verrel remote_verrel
   local pkgfiles=()
+  local build_selected=false
+
+  if [ $# -eq 0 ]; then
+    usage
+    exit 1
+  fi
 
   # parse args
   while [ $# -gt 0 ]; do
     case "$1" in
+      -a)
+        build_selected=true
+        ;;
       -f)
-        log "force rebuild all packages"
+        log "force rebuild of selected packages"
         PACBREW_BUILD_ALL=true
         ;;
       -p)
         [ $# -ge 2 ] || { usage; die "-p requires an argument"; }
         shift && PACBREW_PACKAGES="$1"
+        build_selected=true
         log "building packages: $1"
         ;;
       -u)
@@ -125,6 +167,8 @@ function build_packages() {
     shift
   done
 
+  $build_selected || { usage; die "either -a or -p PATTERN is required"; }
+
   if $PACBREW_UPLOAD; then
     [ -n "$PACBREW_SSH_USER" ] || die "uploading requires a ssh user (-u USER)"
     log "uploading packages to pacbrew repo ($PACBREW_SSH_USER@$PACBREW_SSH_HOST)"
@@ -143,7 +187,8 @@ function build_packages() {
     scp "$PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH/pacbrew.*" "$repo_dir"
   fi
 
-  while IFS= read -r line || [ -n "$line" ]; do
+  # read cfg from fd 3, so commands reading stdin (ssh, pacman...) do not consume it
+  while IFS= read -r -u 3 line || [ -n "$line" ]; do
     # strip CR and surrounding whitespace
     line="${line//$'\r'/}"
     line="${line#"${line%%[![:space:]]*}"}"
@@ -189,7 +234,7 @@ function build_packages() {
 
         if $PACBREW_UPLOAD; then
           log "uploading $(hl "$pkgname") to pacbrew repo"
-          scp "${pkgfiles[@]}" "$PACBREW_SSH_USER@$PACBREW_SSH_HOST:$PACBREW_SSH_PATH"
+          upload_files "${pkgfiles[@]}"
           repo-add "$repo_dir/pacbrew.db.tar.gz" "${pkgfiles[@]}"
           upload_repo_db "$repo_dir"
         fi
@@ -199,7 +244,7 @@ function build_packages() {
         sudo pacman --noconfirm --needed -S "$pkgname"
       fi
     done
-  done < pacbrew-packages.cfg
+  done 3< pacbrew-packages.cfg
 
   log "all done !"
 }
