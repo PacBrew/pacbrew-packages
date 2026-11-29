@@ -110,3 +110,10 @@ Notes:
 ### Publishing
 Pushing to `master` runs the [CI workflow](.github/workflows/pacbrew.yml), which builds outdated packages and uploads them to the PacBrew repository (`./pacbrew.sh -a -u <ssh user> -h <ssh host>`).
 Submodules are separate repositories: push them before pushing the submodule update here.
+
+Packages can also be uploaded by hand, with ssh access to the repository server:
+```
+./pacbrew.sh -p dc-toolchain/gcc-sh4 -u <ssh user>      # build and upload
+./pacbrew.sh -p dc-toolchain/gcc-sh4 -U -u <ssh user>   # upload the already built package, without rebuilding it
+```
+A package is only uploaded if its version is newer than the one in the PacBrew repository (bump `pkgrel` to publish a rebuild).

@@ -10,6 +10,7 @@ PACBREW_PACKAGES="${PACBREW_PACKAGES:-}"
 PACBREW_MAKEPKG_ARGS="${PACBREW_MAKEPKG_ARGS:-}"
 PACBREW_BUILD_ALL=false
 PACBREW_UPLOAD=false
+PACBREW_UPLOAD_ONLY=false
 
 COL_GREEN='\033[0;32m'
 COL_RED='\033[0;31m'
@@ -34,10 +35,11 @@ function hl() {
 
 function usage() {
   cat << EOF
-usage: $0 (-a | -p PATTERN) [-f] [-u SSH_USER [-h SSH_HOST]]
+usage: $0 (-a | -p PATTERN) [-f] [-U] [-u SSH_USER [-h SSH_HOST]]
 
 build (and optionally upload) packages listed in pacbrew-packages.cfg
 whose version differs from the one available in the pacbrew repo.
+packages are only uploaded if their version is newer than the one in the pacbrew repo.
 
 required (one of):
   -a              build all packages
@@ -46,6 +48,8 @@ required (one of):
 
 options:
   -f              force rebuild of selected packages, even if up to date
+  -U              upload only: upload already built packages (*.pkg.tar.*),
+                  without building or installing them (requires -u)
   -u SSH_USER     upload built packages to pacbrew repo as SSH_USER
   -h SSH_HOST     pacbrew repo ssh host (default: $PACBREW_SSH_HOST)
   --help          show this help
@@ -57,6 +61,7 @@ examples:
   $0 -a                             build all outdated packages
   $0 -p dc-toolchain/ -f            force rebuild of dreamcast toolchain
   $0 -a -u pacbrew -h example.com   build and upload all outdated packages
+  $0 -p dc-toolchain/ -U -u pacbrew  upload already built dreamcast toolchain packages
 EOF
 }
 
@@ -88,6 +93,26 @@ function get_pkg_verrel() {
 # get_pkg_files PKGDIR ARCH: list package files produced by makepkg
 function get_pkg_files() {
   (cd "$1" && CARCH="$2" makepkg --packagelist) || die "makepkg --packagelist failed for $1 ($2)"
+}
+
+# is_newer LOCAL_VERREL REMOTE_VERREL: true if local version is newer than remote one ("n/a": not in repo)
+function is_newer() {
+  [ "$2" = "n/a" ] || [ "$(vercmp "$1" "$2")" -gt 0 ]
+}
+
+# upload_packages PKGNAME LOCAL_VERREL REMOTE_VERREL REPODIR FILE...: upload packages
+# and update repo database, only if local version is newer than the one in the repo
+function upload_packages() {
+  local pkgname="$1" local_verrel="$2" remote_verrel="$3" repo_dir="$4"
+  shift 4
+  if ! is_newer "$local_verrel" "$remote_verrel"; then
+    log "$(hl "$pkgname") $local_verrel is not newer than repo version ($remote_verrel), not uploading"
+    return 0
+  fi
+  log "uploading $(hl "$pkgname") ($remote_verrel => $local_verrel) to pacbrew repo"
+  upload_files "$@"
+  repo-add "$repo_dir/pacbrew.db.tar.gz" "$@"
+  upload_repo_db "$repo_dir"
 }
 
 # build_package PKGDIR ARCH
@@ -143,7 +168,10 @@ function build_packages() {
         [ $# -ge 2 ] || { usage; die "-p requires an argument"; }
         shift && PACBREW_PACKAGES="$1"
         build_selected=true
-        log "building packages: $1"
+        log "selected packages: $1"
+        ;;
+      -U)
+        PACBREW_UPLOAD_ONLY=true
         ;;
       -u)
         [ $# -ge 2 ] || { usage; die "-u requires an argument"; }
@@ -168,6 +196,10 @@ function build_packages() {
   done
 
   $build_selected || { usage; die "either -a or -p PATTERN is required"; }
+
+  if $PACBREW_UPLOAD_ONLY && ! $PACBREW_UPLOAD; then
+    usage; die "-U requires a ssh user (-u USER)"
+  fi
 
   if $PACBREW_UPLOAD; then
     [ -n "$PACBREW_SSH_USER" ] || die "uploading requires a ssh user (-u USER)"
@@ -221,6 +253,21 @@ function build_packages() {
       remote_verrel=$(echo "$remote_packages" | awk -v name="$pkgname" '$2 == name { print $3; exit }')
       remote_verrel="${remote_verrel:-n/a}"
 
+      # upload only: upload already built packages, if newer than the repo ones
+      if $PACBREW_UPLOAD_ONLY; then
+        mapfile -t pkgfiles < <(get_pkg_files "$line" "$arch")
+        local missing=false f
+        for f in "${pkgfiles[@]}"; do
+          [ -f "$f" ] || missing=true
+        done
+        if $missing; then
+          log "$(hl "$pkgname") $local_verrel is not built, skipping"
+        else
+          upload_packages "$pkgname" "$local_verrel" "$remote_verrel" "$repo_dir" "${pkgfiles[@]}"
+        fi
+        continue
+      fi
+
       # only build packages that are not available (version differ)
       if $PACBREW_BUILD_ALL || [ "$local_verrel" != "$remote_verrel" ]; then
         log "new package: $(hl "$pkgname") ($remote_verrel => $local_verrel)"
@@ -233,10 +280,7 @@ function build_packages() {
         sudo pacman --noconfirm -U "${pkgfiles[@]}"
 
         if $PACBREW_UPLOAD; then
-          log "uploading $(hl "$pkgname") to pacbrew repo"
-          upload_files "${pkgfiles[@]}"
-          repo-add "$repo_dir/pacbrew.db.tar.gz" "${pkgfiles[@]}"
-          upload_repo_db "$repo_dir"
+          upload_packages "$pkgname" "$local_verrel" "$remote_verrel" "$repo_dir" "${pkgfiles[@]}"
         fi
       else
         # always install deps for later packages build
