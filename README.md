@@ -100,7 +100,7 @@ cd pacbrew-packages
 
 Notes:
 - the toolchains are big: building `dc-gcc-sh4` alone takes a while, use `MAKEFLAGS=-j$(nproc)`
-- on non arch hosts, makepkg can't see the host libraries installed with apt (`libpng`, `libjpeg-turbo`...). Install them with apt, then skip makepkg dependency checks with `PACBREW_MAKEPKG_ARGS=-d ./pacbrew.sh ...`
+- on non arch hosts, makepkg can't see the host libraries installed with apt (`libpng`, `libjpeg-turbo`, `libelf`...). Install them with apt, then skip makepkg dependency checks with `PACBREW_MAKEPKG_ARGS=-d ./pacbrew.sh ...`
 
 ### Adding or updating a package
 - add or edit the `PKGBUILD` in the right submodule (`dc-portlibs`, `ps4-portlibs`...), bumping `pkgver` or `pkgrel`
