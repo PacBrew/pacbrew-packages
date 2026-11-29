@@ -108,7 +108,7 @@ Notes:
 - run `./pacbrew.sh -p <package path>` to check it builds
 
 ### Publishing
-Pushing to `master` runs the [CI workflow](.github/workflows/pacbrew.yml), which builds outdated packages and uploads them to the PacBrew repository (`./pacbrew.sh -a -u <ssh user> -h <ssh host>`).
+The [CI workflow](.github/workflows/pacbrew.yml) is started manually (GitHub Actions tab, "Run workflow"): it builds outdated packages and uploads them to the PacBrew repository (`./pacbrew.sh -a -u <ssh user> -h <ssh host>`).
 Submodules are separate repositories: push them before pushing the submodule update here.
 
 Packages can also be uploaded by hand, with ssh access to the repository server:
