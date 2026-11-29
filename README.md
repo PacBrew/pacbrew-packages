@@ -83,6 +83,10 @@ The toolchain follows upstream KallistiOS (gcc 15 sh4 with the `m4-single` ABI, 
   ```
   To use the KOS helpers (`kos_add_romdisk`, `kos_add_binary`...), add `include(kallistios)` after `project()` in your `CMakeLists.txt`.
 - **Autotools / other build systems**: `source /opt/pacbrew/dc/dc-env` exports `CC`, `CFLAGS`, `LDFLAGS`, `PKG_CONFIG_*`... for the dreamcast, and adds `dc-configure` to your `PATH` (runs `./configure` with the right host and prefix).
+- **IDEs (CLion...)**: the KOS cmake toolchain needs the whole KOS environment at configure time (`KOS_BASE`, `KOS_CC_BASE`, `KOS_ARCH`, `KOS_SUBARCH`, `KOS_PORTS`, `DC_TOOLS_BASE`...), and the KOS compiler wrappers need it at build time, so setting `KOS_BASE` alone fails with `KallistiOS environment variables not found`. Let the IDE source the PacBrew environment instead, e.g. in CLion:
+  1. *Settings > Build, Execution, Deployment > Toolchains*: add a toolchain (e.g. "Dreamcast"), then *Add environment > From file*: `/opt/pacbrew/dc/dc-env` (leave the compilers on auto-detect, the KOS cmake toolchain sets them).
+  2. *Settings > Build, Execution, Deployment > CMake*: select this toolchain in your dreamcast profile, and add `-DCMAKE_TOOLCHAIN_FILE=/opt/pacbrew/dc/target/sh-elf/usr/lib/cmake/dc-toolchain.cmake` to the CMake options (what `dc-cmake` does), unless your project sets the toolchain file itself.
+  3. *Tools > CMake > Reset Cache and Reload Project* if a previous configure failed.
 
 ## Building packages
 
