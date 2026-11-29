@@ -47,6 +47,11 @@ jobs:
       - name: Update pacbrew repo and packages
         run: pacman -Sy && pacman -S --noconfirm --needed ps4-openorbis ps4-openorbis-portlibs
 
+      # Install host build dependencies (packages makedepends)
+      # dc-kos: libpng libjpeg-turbo, dc-tools: libelf, dc-gcc-sh4 (gdb): gmp mpfr expat ncurses
+      - name: Install host build dependencies
+        run: pacman -S --noconfirm --needed libpng libjpeg-turbo libelf gmp mpfr expat ncurses
+
       # Build pacbrew-packages as "pacbrew" user (needed for makepkg)
       - name: Build pacbrew-packages
         run: |
